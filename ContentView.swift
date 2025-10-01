@@ -1,7 +1,7 @@
 import SwiftUI
 
 // ===================================
-//              1. MODELS
+//             1. MODELS & MANAGER
 // ===================================
 
 enum ProductCategory: String, CaseIterable {
@@ -18,11 +18,83 @@ enum ProductCategory: String, CaseIterable {
     }
 }
 
+// نموذج المنتج
+struct Product: Identifiable {
+    let id = UUID()
+    var name: String
+    var category: ProductCategory
+    
+    var dateAdded: Date = Date()
+    var paoMonths: Int?
+    var expiryDate: Date?
+    
+    var isExpired: Bool {
+        // Check 1: Expiry Date
+        if let expiry = expiryDate, expiry < Date() {
+            return true
+        }
+        
+        // Check 2: PAO Limit Date
+        if let pao = paoMonths {
+            let paoLimitDate = Calendar.current.date(byAdding: .month, value: pao, to: dateAdded) ?? Date.distantFuture
+            if paoLimitDate < Date() {
+                return true
+            }
+        }
+        
+        return false
+    }
+    
+    var statusColor: Color {
+        // 1. حالة الانتهاء (أحمر)
+        if isExpired {
+            return .red
+        }
+        
+        // 2. تحديد أقرب تاريخ انتهاء (PAO أو Expiry)
+        var expirationCheckDate: Date? = nil
+        
+        if let expiry = expiryDate {
+            expirationCheckDate = expiry
+        }
+        
+        if let pao = paoMonths {
+            let paoLimit = Calendar.current.date(byAdding: .month, value: pao, to: dateAdded)
+            if paoLimit != nil && (expirationCheckDate == nil || paoLimit! < expirationCheckDate!) {
+                expirationCheckDate = paoLimit
+            }
+        }
+        
+        // 3. تحديد اللون بناءً على المدة المتبقية (أصفر=قريب الانتهاء، أخضر=آمن)
+        if let checkDate = expirationCheckDate {
+            let daysRemaining = Calendar.current.dateComponents([.day], from: Date(), to: checkDate).day ?? 0
+            
+            if daysRemaining <= 90 { // 3 أشهر أو أقل
+                return .yellow
+            }
+        }
+        
+        return .green
+    }
+}
+
+// مدير المنتجات المركزي - ✅ تم تفريغ المصفوفة
+class ProductManager: ObservableObject {
+    @Published var products: [Product] = [] // **المنتجات الآن فارغة**
+    
+    func addProduct(product: Product) {
+        products.append(product)
+        // فرز لعرض المنتجات الأحدث أولاً
+        products.sort { $0.dateAdded > $1.dateAdded }
+    }
+}
+
+
 // ===================================
-//             2. COMPONENTS
+//             2. COMPONENTS
 // ===================================
 
-// عرض الخلية لاختيار التصنيف
+// عرض الخلية لاختيار التصنيف (شاشة الإضافة)
 struct CategorySelectionView: View {
     let category: ProductCategory
     let isSelected: Bool
@@ -67,8 +139,87 @@ struct DateTypeButton: View {
     }
 }
 
+// مكون خلية المنتج
+struct ProductCellView: View {
+    let product: Product
+    
+    var body: some View {
+        VStack(spacing: 5) {
+            ZStack(alignment: .topTrailing) {
+                // الدائرة البيضاء الكبيرة
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 70, height: 70)
+                    .shadow(color: Color.black.opacity(0.1), radius: 5)
+                
+                // أيقونة التصنيف
+                Image(systemName: product.category.iconName)
+                    .font(.largeTitle)
+                    .foregroundColor(Color(red: 0.8, green: 0.4, blue: 0.5))
+                    .offset(x: -8, y: -8)
+                
+                // مؤشر الحالة
+                Circle()
+                    .fill(product.statusColor)
+                    .frame(width: 12, height: 12)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                    .offset(x: 5, y: 5)
+            }
+            .frame(width: 80, height: 80)
+            
+            Text(product.name)
+                .font(.caption)
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .foregroundColor(.secondary)
+        }
+        .padding(.bottom, 10)
+    }
+}
+
+// مكون الرف: يدمج خط الرف مع عرض المنتجات بداخله
+struct ShelfView: View {
+    let products: [Product]
+    let itemsPerShelf = 3 // عدد المنتجات في كل رف
+    
+    private let gridLayout = [
+        GridItem(.flexible()),
+        GridItem(.flexible()),
+        GridItem(.flexible())
+    ]
+    
+    var body: some View {
+        VStack(spacing: 0) {
+            // المنتجات
+            LazyVGrid(columns: gridLayout, spacing: 10) {
+                ForEach(products) { product in
+                    ProductCellView(product: product)
+                }
+                // لملء الفراغ إذا كان عدد المنتجات أقل من itemsPerShelf
+                ForEach(0..<(itemsPerShelf - products.count), id: \.self) { _ in
+                    Spacer() // خلية فارغة
+                        .frame(width: 70, height: 90)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            
+            // خط الرف (Bottom Shelf Line)
+            Rectangle()
+                .fill(Color.white.opacity(0.9))
+                .frame(height: 6)
+                .shadow(color: .black.opacity(0.2), radius: 4, x: 0, y: 2)
+                .padding(.horizontal, 16)
+        }
+        // تحديد ارتفاع ثابت للرف
+        .frame(height: 150)
+        .padding(.bottom, 30) // مسافة بين الرفوف
+    }
+}
+
+
 // ===================================
-//            3. PICKER VIEWS
+//             3. PICKER VIEWS
 // ===================================
 
 // شاشة اختيار PAO
@@ -99,10 +250,7 @@ struct PAOPickerView: View {
                             workingPAO == option ? Image(systemName: "checkmark").padding(.leading) : nil,
                             alignment: .leading
                         )
-                        .onTapGesture {
-                            workingPAO = option
-                        }
-                    
+                        .onTapGesture { workingPAO = option }
                     Divider().opacity(option == paoOptions.last ? 0 : 1)
                 }
             }
@@ -159,10 +307,10 @@ struct ExpiryDatePickerView: View {
 }
 
 // ===================================
-//            4. APPLICATION FLOW VIEWS
+//             4. APPLICATION FLOW VIEWS
 // ===================================
 
-// 4.1. شاشة البداية (Splash Screen) - تم تحديثها باللوجو
+// 4.1. شاشة البداية
 struct SplashScreenView: View {
     @State private var isActive = false
     
@@ -172,12 +320,12 @@ struct SplashScreenView: View {
                 .edgesIgnoringSafeArea(.all)
             
             VStack {
-                // ✅ استخدام اللوجو الجديد (يجب إضافة الصورة باسم "cosmetic_logo" في Assets)
-                Image("cosmetic_logo")
+                // بديل مؤقت لـ image_b8d8fd
+                Image(systemName: "wand.and.stars")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 150)
-                    .foregroundColor(Color(red: 0.8, green: 0.4, blue: 0.5)) // لتلوين الأيقونة إن كانت PNG شفافة
+                    .foregroundColor(Color(red: 0.8, green: 0.4, blue: 0.5))
                     .shadow(radius: 10)
             }
         }
@@ -189,7 +337,9 @@ struct SplashScreenView: View {
             }
         }
         .fullScreenCover(isPresented: $isActive) {
+            // تمرير مدير المنتجات عبر البيئة
             HomeView()
+                .environmentObject(ProductManager())
         }
     }
 }
@@ -197,105 +347,140 @@ struct SplashScreenView: View {
 // 4.2. الصفحة الرئيسية (الرفوف)
 struct HomeView: View {
     @State private var showingAddProduct = false
+    @EnvironmentObject var productManager: ProductManager
+    @State private var searchText = ""
+    
+    // تقسيم المنتجات إلى مجموعات 3 لتطبيق منطق "الرف"
+    private var shelfGroups: [[Product]] {
+        let filteredProducts = productManager.products.filter {
+            searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)
+        }
+        return filteredProducts.chunked(into: 3)
+    }
     
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                Color(red: 0.95, green: 0.92, blue: 0.93)
-                    .edgesIgnoringSafeArea(.all)
+                // الخلفية المتدرجة
+                LinearGradient(
+                    gradient: Gradient(colors: [
+                        Color.pink.opacity(0.35),
+                        Color.white
+                    ]),
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
                 
                 VStack(spacing: 0) {
-                    // شريط العنوان والبحث
-                    HStack {
-                        Text("Hello Gorgeous,")
-                            .font(.largeTitle)
-                            .fontWeight(.bold)
-                            .foregroundColor(Color(red: 0.3, green: 0.1, blue: 0.2))
-                        
-                        Image(systemName: "pencil.circle.fill")
-                            .foregroundColor(.pink)
-                        
-                        Spacer()
-                    }
-                    .padding(.top, 20)
-                    .padding(.horizontal)
+                    // العنوان
+                    Text("Hello Gorgeous,")
+                        .font(.title2)
+                        .fontWeight(.bold)
+                        .foregroundColor(Color(red: 0.3, green: 0.1, blue: 0.2))
+                        .padding(.top, 20)
                     
+                    // خانة البحث
                     HStack {
                         Image(systemName: "magnifyingglass")
-                        TextField("Search", text: .constant(""))
+                        TextField("Search", text: $searchText)
                         Spacer()
                     }
-                    .padding(10)
-                    .background(Color.white.opacity(0.8))
-                    .cornerRadius(10)
-                    .padding(.horizontal)
-                    .padding(.bottom, 20)
+                    .padding(12)
+                    .background(Color.white.opacity(0.9))
+                    .cornerRadius(12)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
                     
                     // منطقة الرفوف (Shelf Area)
                     ScrollView {
-                        ForEach(1..<4) { index in
-                            ShelfPlaceholderView(title: "Shelf \(index)")
+                        VStack(spacing: 0) {
+                            if productManager.products.isEmpty && searchText.isEmpty {
+                                Text("No products added yet. Tap the '+' to add one!")
+                                    .foregroundColor(.gray)
+                                    .padding(.top, 50)
+                            } else {
+                                // عرض الرفوف المملوءة بالمنتجات أو التي تحتوي على بحث
+                                ForEach(shelfGroups.indices, id: \.self) { index in
+                                    ShelfView(products: shelfGroups[index])
+                                }
+                                
+                                // عرض رفوف فارغة (لتكملة 3 رفوف على الأقل)
+                                ForEach(shelfGroups.count..<3, id: \.self) { _ in
+                                    ShelfView(products: []) // رف فارغ
+                                }
+                            }
                         }
+                        .padding(.top, 40)
+                        
                         // مسافة إضافية في الأسفل لزر الإضافة الطافي
                         Spacer().frame(height: 100)
                     }
                 }
                 
                 // زر الإضافة الطافي (+)
-                Button {
-                    showingAddProduct = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.largeTitle)
-                        .padding(15)
+                Button(action: { showingAddProduct = true }) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 28, weight: .bold))
                         .foregroundColor(.white)
-                        .background(Color.pink.opacity(0.8))
+                        .frame(width: 60, height: 60)
+                        .background(Color.pink)
                         .clipShape(Circle())
                         .shadow(radius: 5)
                 }
-                .padding(.bottom, 30)
+                .padding(.bottom, 20)
+                .alignmentGuide(.bottom) { $0[.bottom] }
             }
             .sheet(isPresented: $showingAddProduct) {
+                // تمرير مدير المنتجات
                 ProductDetailView()
+                    .environmentObject(productManager)
             }
         }
     }
 }
 
-// محاكاة للرفوف
-struct ShelfPlaceholderView: View {
-    let title: String
-    
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text(title)
-                .font(.title3)
-                .fontWeight(.medium)
-                .padding(.horizontal)
-                .padding(.top, 10)
-            
-            Color.white
-                .frame(height: 150)
-                .cornerRadius(15)
-                .shadow(color: Color.black.opacity(0.05), radius: 5, x: 0, y: 5)
-                .padding([.horizontal, .bottom])
-        }
-    }
-}
-
-// 4.3. شاشة إضافة المنتج (الشاشة التي عملنا عليها)
+// 4.3. شاشة إضافة المنتج
 struct ProductDetailView: View {
     @Environment(\.dismiss) var dismiss
+    @EnvironmentObject var productManager: ProductManager
     
-    @State private var productName: String = "MAC Lipstick - Mehr"
+    @State private var productName: String = ""
     @State private var selectedCategory: ProductCategory = .lips
     @State private var selectedDateType: String? = nil
     
-    @State private var selectedPAO: String = "24 Months"
-    @State private var selectedExpiryDate: Date = Calendar.current.date(from: DateComponents(year: 2024, month: 9, day: 17))!
+    @State private var selectedPAOString: String = "12 Months"
+    @State private var selectedExpiryDate: Date = Date().addingTimeInterval(365 * 24 * 60 * 60)
     
     @State private var showPAOPicker: Bool = false
     @State private var showExpiryDatePicker: Bool = false
+    
+    func saveProduct() {
+        let paoMonths: Int?
+        let paoComponents = selectedPAOString.components(separatedBy: " ")
+        if selectedDateType == "PAO" || selectedDateType == "Both" {
+            paoMonths = Int(paoComponents.first ?? "0")
+        } else {
+            paoMonths = nil
+        }
+        
+        let expiry: Date?
+        if selectedDateType == "Expiry Date" || selectedDateType == "Both" {
+            expiry = selectedExpiryDate
+        } else {
+            expiry = nil
+        }
+        
+        let newProduct = Product(
+            name: productName.isEmpty ? "\(selectedCategory.rawValue) Item" : productName,
+            category: selectedCategory,
+            dateAdded: Date(),
+            paoMonths: paoMonths,
+            expiryDate: expiry
+        )
+        
+        productManager.addProduct(product: newProduct)
+    }
     
     var body: some View {
         ZStack {
@@ -303,37 +488,11 @@ struct ProductDetailView: View {
                 .edgesIgnoringSafeArea(.all)
             
             VStack {
-                // الهيدر وشريط البحث داخل الـ Modal (كما في تصميمك)
-                HStack {
-                    Text("Hello Gorgeous,")
-                        .font(.largeTitle)
-                        .fontWeight(.bold)
-                        .foregroundColor(Color(red: 0.3, green: 0.1, blue: 0.2))
-                    
-                    Image(systemName: "pencil.circle.fill")
-                        .foregroundColor(.pink)
-                    
-                    Spacer()
-                }
-                .padding(.top, 20)
-                .padding(.horizontal)
-                
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Search", text: .constant(""))
-                    Image(systemName: "mic.fill")
-                }
-                .padding(10)
-                .background(Color.white.opacity(0.8))
-                .cornerRadius(10)
-                .padding(.horizontal)
-                
-                // محتوى البطاقة البيضاء
                 mainContentContainer
             }
         }
         .sheet(isPresented: $showPAOPicker) {
-            PAOPickerView(selectedPAO: $selectedPAO)
+            PAOPickerView(selectedPAO: $selectedPAOString)
                 .presentationDetents([.fraction(0.5)])
                 .onDisappear { selectedDateType = nil }
         }
@@ -345,7 +504,7 @@ struct ProductDetailView: View {
     }
     
     var mainContentContainer: some View {
-        VStack(spacing: 25) {
+        VStack(alignment: .leading, spacing: 25) {
             
             HStack {
                 Spacer()
@@ -398,8 +557,8 @@ struct ProductDetailView: View {
                 
                 HStack(spacing: 15) {
                     DateTypeButton(
-                        title: "PAO: \(selectedPAO)",
-                        isSelected: selectedDateType == "PAO"
+                        title: "PAO: \(selectedPAOString)",
+                        isSelected: selectedDateType == "PAO" || selectedDateType == "Both"
                     ) {
                         selectedDateType = "PAO"
                         showPAOPicker = true
@@ -408,7 +567,7 @@ struct ProductDetailView: View {
                     
                     DateTypeButton(
                         title: "Expiry Date: \(selectedExpiryDate.formatted(date: .numeric, time: .omitted))",
-                        isSelected: selectedDateType == "Expiry Date"
+                        isSelected: selectedDateType == "Expiry Date" || selectedDateType == "Both"
                     ) {
                         selectedDateType = "Expiry Date"
                         showExpiryDatePicker = true
@@ -421,6 +580,7 @@ struct ProductDetailView: View {
             
             Button("Save") {
                 // منطق حفظ المنتج
+                saveProduct()
                 dismiss()
             }
             .frame(maxWidth: .infinity)
@@ -438,14 +598,24 @@ struct ProductDetailView: View {
     }
 }
 
+
 // ===================================
-//         5. ROOT VIEW
+//         5. ROOT VIEW & EXTENSIONS
 // ===================================
+
+// دالة مساعدة لتقسيم القائمة إلى مجموعات (Chunking)
+extension Array {
+    func chunked(into size: Int) -> [[Element]] {
+        return stride(from: 0, to: count, by: size).map {
+            Array(self[$0 ..< Swift.min($0 + size, count)])
+        }
+    }
+}
+
 
 // نقطة البداية الفعلية للتطبيق
 struct ContentView: View {
     var body: some View {
-        // يبدأ التطبيق بشاشة البداية
         SplashScreenView()
     }
 }
